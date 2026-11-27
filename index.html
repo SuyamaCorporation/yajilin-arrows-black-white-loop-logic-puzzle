@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ヤジリン 論理パズル</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+#yGrid { display: grid; }
+.ycell {
+  width: 48px; height: 48px;
+  border: 1px solid #4b5563;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer; user-select: none;
+  font-size: 11px; font-weight: bold;
+  position: relative; transition: background 0.1s;
+  box-sizing: border-box;
+}
+.ycell:hover { filter: brightness(1.3); }
+.ycell-clue { background: #374151; cursor: default; color: #e5e7eb; }
+.ycell-clue:hover { filter: none; }
+.ycell-black { background: #111827; cursor: default; }
+.ycell-white { background: #1f2937; }
+.ycell-empty { background: #0f172a; }
+/* Loop segments drawn on canvas overlay */
+#yCanvas { position: absolute; top: 0; left: 0; pointer-events: none; }
+.grid-wrap { position: relative; display: inline-block; }
+</style>
+</head>
+<body class="bg-slate-900 text-white min-h-screen">
+<div class="max-w-lg mx-auto p-3">
+  <h1 class="text-2xl font-bold text-center text-lime-400 mb-1">🏹 ヤジリン</h1>
+  <p class="text-center text-gray-400 text-xs mb-3">矢印の示す黒マスを埋め、残りをループで結ぶ論理パズル</p>
+
+  <!-- Rules -->
+  <div class="bg-slate-800 rounded-xl p-3 mb-3 text-xs text-gray-400 space-y-0.5">
+    <div>• <span class="text-yellow-300">矢印マス</span>: 矢印方向に指定数の黒マスがある（隣接黒マス禁止）</div>
+    <div>• <span class="text-gray-300">黒マス</span>: 右クリック or 長押しでマーク</div>
+    <div>• <span class="text-lime-300">ループ</span>: 黒マスでも矢印マスでもないマス全体を一筆書きループで結ぶ</div>
+    <div>• ループは1本の閉じたループでなければならない</div>
+  </div>
+
+  <!-- Controls -->
+  <div class="bg-slate-800 rounded-xl p-3 mb-3 flex flex-wrap gap-2 items-center">
+    <select id="puzzleSelect" class="flex-1 bg-slate-700 text-white rounded-lg px-2 py-1.5 text-sm" aria-label="パズルを選択">
+      <option value="0">パズル 1（初級 7×7）</option>
+      <option value="1">パズル 2（中級 7×7）</option>
+      <option value="2">パズル 3（上級 7×7）</option>
+    </select>
+    <button onclick="loadPuzzle()" class="bg-lime-700 hover:bg-lime-600 px-3 py-1.5 rounded-lg text-sm font-bold transition" aria-label="ロード">ロード</button>
+    <button onclick="validateLoop()" class="bg-green-700 hover:bg-green-600 px-3 py-1.5 rounded-lg text-sm font-bold transition" aria-label="確認">確認</button>
+    <button onclick="resetBoard()" class="bg-slate-600 hover:bg-slate-500 px-3 py-1.5 rounded-lg text-sm font-bold transition" aria-label="リセット">リセット</button>
+  </div>
+
+  <!-- Mode select -->
+  <div class="bg-slate-800 rounded-xl p-2 mb-3 flex gap-3 items-center text-sm">
+    <span class="text-gray-400 text-xs">モード:</span>
+    <label class="flex items-center gap-1 cursor-pointer">
+      <input type="radio" name="mode" value="loop" checked class="accent-lime-500"> <span class="text-xs">ループ</span>
+    </label>
+    <label class="flex items-center gap-1 cursor-pointer">
+      <input type="radio" name="mode" value="black" class="accent-lime-500"> <span class="text-xs">黒マス</span>
+    </label>
+    <span class="ml-auto text-xs text-gray-400" id="timerEl">00:00</span>
+    <span id="statusEl" class="text-gray-400 text-xs ml-1">ロード待ち</span>
+  </div>
+
+  <!-- Grid -->
+  <div class="flex justify-center mb-3">
+    <div class="grid-wrap" id="gridWrap">
+      <div id="yGrid"></div>
+      <canvas id="yCanvas"></canvas>
+    </div>
+  </div>
+
+  <!-- Help -->
+  <div class="bg-slate-800 rounded-xl p-3 text-xs text-gray-500">
+    <div>• クリック: ループ線の端点を追加/削除（線を引く）</div>
+    <div>• 右クリック / 長押し: 黒マスのマーク切替</div>
+    <div>• ループモードでセルをクリック → 隣接セルへの辺を引く</div>
+  </div>
+</div>
+
+<script>
+const SIZE = 7;
+// Clue format: { r, c, dir: 'up'|'down'|'left'|'right', count }
+// dir = direction the arrow points (black squares are in that direction)
+const PUZZLES = [
+  { clues: [
+    { r:0, c:1, dir:'down', count:1 },
+    { r:0, c:4, dir:'right', count:2 },
+    { r:1, c:6, dir:'down', count:1 },
+    { r:3, c:0, dir:'right', count:1 },
+    { r:3, c:3, dir:'down', count:2 },
+    { r:5, c:2, dir:'right', count:1 },
+    { r:6, c:5, dir:'up', count:1 },
+  ]},
+  { clues: [
+    { r:0, c:0, dir:'right', count:1 },
+    { r:0, c:3, dir:'down', count:2 },
+    { r:1, c:5, dir:'down', count:1 },
+    { r:2, c:1, dir:'down', count:1 },
+    { r:3, c:4, dir:'right', count:1 },
+    { r:4, c:0, dir:'right', count:2 },
+    { r:5, c:3, dir:'down', count:1 },
+    { r:6, c:6, dir:'up', count:1 },
+  ]},
+  { clues: [
+    { r:0, c:2, dir:'right', count:2 },
+    { r:0, c:5, dir:'down', count:1 },
+    { r:1, c:0, dir:'down', count:2 },
+    { r:2, c:4, dir:'right', count:1 },
+    { r:3, c:2, dir:'down', count:1 },
+    { r:4, c:1, dir:'right', count:1 },
+    { r:4, c:5, dir:'down', count:1 },
+    { r:5, c:3, dir:'right', count:1 },
+    { r:6, c:0, dir:'right', count:1 },
+    { r:6, c:4, dir:'up', count:2 },
+  ]},
+];
+
+let puzzle = null;
+// Cell state: null=empty, 'black'=black, 'white'=in-loop-path
+// clueMap: keyed by 'r_c'
+let cellState = [];
+let clueMap = {};
+// Edges: horizontal and vertical segments between adjacent cells
+// edges[r][c] = { right: bool, down: bool }
+let edges = [];
+let selectedCell = null;
+let timerInterval = null;
+let timerSec = 0;
+
+function loadPuzzle() {
+  const idx = parseInt(document.getElementById('puzzleSelect').value);
+  puzzle = PUZZLES[idx];
+  clueMap = {};
+  puzzle.clues.forEach(cl => { clueMap[cl.r + '_' + cl.c] = cl; });
+  cellState = Array(SIZE).fill(null).map(() => Array(SIZE).fill(null));
+  edges = Array(SIZE).fill(null).map(() => Array(SIZE).fill(null).map(() => ({ right: false, down: false })));
+  selectedCell = null;
+
+  clearInterval(timerInterval);
+  timerSec = 0;
+  timerInterval = setInterval(() => {
+    timerSec++;
+    const m = Math.floor(timerSec/60).toString().padStart(2,'0');
+    const s = (timerSec%60).toString().padStart(2,'0');
+    document.getElementById('timerEl').textContent = m+':'+s;
+  }, 1000);
+
+  renderGrid();
+  document.getElementById('statusEl').textContent = 'パズル開始';
+}
+
+function getMode() {
+  return document.querySelector('input[name="mode"]:checked')?.value || 'loop';
+}
+
+function handleCellClick(r, c) {
+  const key = r+'_'+c;
+  if (clueMap[key]) return; // Can't click clue cells
+
+  const mode = getMode();
+  if (mode === 'black') {
+    cellState[r][c] = cellState[r][c] === 'black' ? null : 'black';
+    if (cellState[r][c] === 'black') clearEdgesForCell(r, c);
+    renderGrid();
+    return;
+  }
+
+  // Loop mode: draw edges between cells
+  if (cellState[r][c] === 'black') return;
+
+  if (selectedCell === null) {
+    selectedCell = [r, c];
+    renderGrid();
+  } else {
+    const [pr, pc] = selectedCell;
+    // Connect if adjacent
+    if (Math.abs(pr - r) + Math.abs(pc - c) === 1) {
+      toggleEdge(pr, pc, r, c);
+      selectedCell = null;
+    } else {
+      selectedCell = [r, c]; // change selection
+    }
+    renderGrid();
+  }
+}
+
+function handleCellRightClick(r, c, e) {
+  e.preventDefault();
+  const key = r+'_'+c;
+  if (clueMap[key]) return;
+  cellState[r][c] = cellState[r][c] === 'black' ? null : 'black';
+  if (cellState[r][c] === 'black') clearEdgesForCell(r, c);
+  renderGrid();
+}
+
+function clearEdgesForCell(r, c) {
+  if (edges[r][c]) { edges[r][c].right = false; edges[r][c].down = false; }
+  if (r > 0 && edges[r-1][c]) edges[r-1][c].down = false;
+  if (c > 0 && edges[r][c-1]) edges[r][c-1].right = false;
+}
+
+function toggleEdge(r1, c1, r2, c2) {
+  if (r1 === r2) {
+    // Horizontal edge
+    const minC = Math.min(c1, c2);
+    edges[r1][minC].right = !edges[r1][minC].right;
+  } else {
+    // Vertical edge
+    const minR = Math.min(r1, r2);
+    edges[minR][c1].down = !edges[minR][c1].down;
+  }
+}
+
+function renderGrid() {
+  const gEl = document.getElementById('yGrid');
+  gEl.innerHTML = '';
+  gEl.style.gridTemplateColumns = `repeat(${SIZE}, 48px)`;
+
+  for (let r = 0; r < SIZE; r++) {
+    for (let c = 0; c < SIZE; c++) {
+      const cell = document.createElement('div');
+      cell.className = 'ycell';
+      cell.setAttribute('role', 'button');
+      cell.setAttribute('aria-label', `セル行${r+1}列${c+1}`);
+
+      const key = r+'_'+c;
+      const clue = clueMap[key];
+      const st = cellState[r][c];
+
+      if (clue) {
+        cell.classList.add('ycell-clue');
+        const arrow = { up: '↑', down: '↓', left: '←', right: '→' }[clue.dir];
+        cell.innerHTML = `<span class="text-yellow-300" style="font-size:16px">${arrow}</span><span style="font-size:12px;position:absolute;bottom:2px;right:4px">${clue.count}</span>`; // xss-ok: 内部定数のみ・ユーザー入力なし
+      } else if (st === 'black') {
+        cell.classList.add('ycell-black');
+      } else {
+        cell.classList.add(st === 'white' ? 'ycell-white' : 'ycell-empty');
+        if (selectedCell && selectedCell[0] === r && selectedCell[1] === c) {
+          cell.style.borderColor = '#a3e635';
+          cell.style.borderWidth = '2px';
+        }
+      }
+
+      cell.onclick = () => handleCellClick(r, c);
+      cell.oncontextmenu = (e) => handleCellRightClick(r, c, e);
+
+      // Long press for mobile
+      let pressTimer = null;
+      cell.addEventListener('touchstart', (e) => {
+        pressTimer = setTimeout(() => { handleCellRightClick(r, c, e); }, 500);
+      }, { passive: true });
+      cell.addEventListener('touchend', () => clearTimeout(pressTimer));
+
+      gEl.appendChild(cell);
+    }
+  }
+
+  // Update canvas
+  const wrap = document.getElementById('gridWrap');
+  const canvas = document.getElementById('yCanvas');
+  const totalW = SIZE * 48 + (SIZE - 1) * 0 + 2;
+  const totalH = SIZE * 48 + (SIZE - 1) * 0 + 2;
+  canvas.width = totalW;
+  canvas.height = totalH;
+  canvas.style.width = totalW + 'px';
+  canvas.style.height = totalH + 'px';
+
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, totalW, totalH);
+  ctx.strokeStyle = '#a3e635';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+
+  const cellCenter = (r, c) => [c * 48 + 24, r * 48 + 24];
+
+  for (let r = 0; r < SIZE; r++) {
+    for (let c = 0; c < SIZE; c++) {
+      if (edges[r][c].right && c + 1 < SIZE) {
+        const [x1, y1] = cellCenter(r, c);
+        const [x2, y2] = cellCenter(r, c + 1);
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      }
+      if (edges[r][c].down && r + 1 < SIZE) {
+        const [x1, y1] = cellCenter(r, c);
+        const [x2, y2] = cellCenter(r + 1, c);
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      }
+    }
+  }
+}
+
+function resetBoard() {
+  if (!puzzle) return;
+  cellState = Array(SIZE).fill(null).map(() => Array(SIZE).fill(null));
+  edges = Array(SIZE).fill(null).map(() => Array(SIZE).fill(null).map(() => ({ right: false, down: false })));
+  selectedCell = null;
+  renderGrid();
+  document.getElementById('statusEl').textContent = 'リセット';
+}
+
+function validateLoop() {
+  if (!puzzle) { alert('パズルをロードしてください'); return; }
+
+  // Check 1: Clue constraints
+  for (const cl of puzzle.clues) {
+    let count = 0;
+    if (cl.dir === 'right') {
+      for (let cc = cl.c + 1; cc < SIZE; cc++) if (cellState[cl.r][cc] === 'black') count++;
+    } else if (cl.dir === 'left') {
+      for (let cc = cl.c - 1; cc >= 0; cc--) if (cellState[cl.r][cc] === 'black') count++;
+    } else if (cl.dir === 'down') {
+      for (let rr = cl.r + 1; rr < SIZE; rr++) if (cellState[rr][cl.c] === 'black') count++;
+    } else if (cl.dir === 'up') {
+      for (let rr = cl.r - 1; rr >= 0; rr--) if (cellState[rr][cl.c] === 'black') count++;
+    }
+    if (count !== cl.count) {
+      document.getElementById('statusEl').textContent = `❌ (${cl.r+1},${cl.c+1})の矢印が不正（${count}/${cl.count}）`;
+      return;
+    }
+  }
+
+  // Check 2: No adjacent black cells
+  for (let r = 0; r < SIZE; r++) {
+    for (let c = 0; c < SIZE; c++) {
+      if (cellState[r][c] === 'black') {
+        if (c + 1 < SIZE && cellState[r][c+1] === 'black') {
+          document.getElementById('statusEl').textContent = `❌ 黒マスが隣接しています (${r+1},${c+1})`;
+          return;
+        }
+        if (r + 1 < SIZE && cellState[r+1][c] === 'black') {
+          document.getElementById('statusEl').textContent = `❌ 黒マスが隣接しています (${r+1},${c+1})`;
+          return;
+        }
+      }
+    }
+  }
+
+  // Check 3: Loop validation - each non-clue, non-black cell has degree 2
+  const loopCells = [];
+  for (let r = 0; r < SIZE; r++) {
+    for (let c = 0; c < SIZE; c++) {
+      const key = r+'_'+c;
+      if (!clueMap[key] && cellState[r][c] !== 'black') {
+        loopCells.push([r, c]);
+        const degree = getEdgeDegree(r, c);
+        if (degree !== 2) {
+          document.getElementById('statusEl').textContent = `❌ (${r+1},${c+1})の接続数が${degree}（2必要）`;
+          return;
+        }
+      }
+    }
+  }
+
+  // Check 4: Single connected loop
+  if (loopCells.length === 0) {
+    document.getElementById('statusEl').textContent = '❌ ループがありません';
+    return;
+  }
+
+  const visited = new Set();
+  const start = loopCells[0];
+  const queue = [start];
+  visited.add(start[0] + '_' + start[1]);
+  while (queue.length > 0) {
+    const [r, c] = queue.shift();
+    const neighbors = getLoopNeighbors(r, c);
+    for (const [nr, nc] of neighbors) {
+      const key = nr + '_' + nc;
+      if (!visited.has(key)) {
+        visited.add(key);
+        queue.push([nr, nc]);
+      }
+    }
+  }
+
+  if (visited.size !== loopCells.length) {
+    document.getElementById('statusEl').textContent = `❌ ループが分断されています`;
+    return;
+  }
+
+  clearInterval(timerInterval);
+  document.getElementById('statusEl').textContent = '🎉 正解！クリア！';
+  alert('おめでとうございます！パズルを解きました！');
+}
+
+function getEdgeDegree(r, c) {
+  let d = 0;
+  if (edges[r][c].right) d++;
+  if (edges[r][c].down) d++;
+  if (r > 0 && edges[r-1][c].down) d++;
+  if (c > 0 && edges[r][c-1].right) d++;
+  return d;
+}
+
+function getLoopNeighbors(r, c) {
+  const neighbors = [];
+  if (edges[r][c].right && c + 1 < SIZE) neighbors.push([r, c+1]);
+  if (edges[r][c].down && r + 1 < SIZE) neighbors.push([r+1, c]);
+  if (r > 0 && edges[r-1][c].down) neighbors.push([r-1, c]);
+  if (c > 0 && edges[r][c-1].right) neighbors.push([r, c-1]);
+  return neighbors;
+}
+
+// Load first puzzle on start
+loadPuzzle();
+</script>
+</body>
+</html>
